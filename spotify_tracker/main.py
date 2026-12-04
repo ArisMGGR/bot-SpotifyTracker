@@ -590,12 +590,22 @@ def main() -> None:
         # process (the Discord bot's /check) may have written it since, and
         # saving a copy loaded at start-up would undo its call count and
         # baselines.
-        state = StateStore(Path(args.state_file))
         # Mirror this run's console output to the day's logs/<YYYY-MM-DD>.log.
         # check_artists persists state itself on every path that mutates it
         # (per artist, on penalty, and after refreshing the followed list);
         # the finally below persists the day's call total as a backstop.
         log_handler = _begin_run_log(log_dir)
+        try:
+            state = StateStore(Path(args.state_file))
+        except Exception:
+            # An unreadable state.json (e.g. a bad hand edit): log it to the
+            # day's file and treat it as a failed run, so the polling loop
+            # keeps going. Nothing is saved over the file.
+            logger.exception("Can't read %s; skipping this run", args.state_file)
+            _end_run_log(log_handler)
+            if not catch_errors:
+                raise SystemExit(1)
+            return
         refresh_settings()
         # Seed the day's running call total from state so the budget is
         # enforced across runs; api_calls_today resets itself on a new day.

@@ -149,7 +149,6 @@ def _when(timestamp: float) -> str:
 
 def status_text(channel_mention: str, now: float | None = None) -> str:
     now = time.time() if now is None else now
-    state = StateStore(STATE_FILE)
     lines = []
 
     if is_paused():
@@ -172,6 +171,14 @@ def status_text(channel_mention: str, now: float | None = None) -> str:
         else:
             lines.append("Next scheduled check: at the next hourly tick")
 
+    try:
+        state = StateStore(STATE_FILE)
+    except (OSError, ValueError) as err:
+        # A broken state.json (e.g. a bad hand edit): say so instead of
+        # leaving the command without a reply. Every check fails until then.
+        lines.append(f"state.json can't be read ({type(err).__name__}); checks fail until it is fixed")
+        lines.append(f"Alert channel: {channel_mention}")
+        return "\n".join(lines)
     last_check = state.last_checked_at()
     lines.append(f"Last artist checked: {_when(last_check) if last_check else 'never'}")
     followed = state.cached_followed_artists(float("inf"))

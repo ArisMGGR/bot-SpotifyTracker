@@ -398,6 +398,45 @@ class RunOnceTest(unittest.TestCase):
 
         self.assertEqual(channels, ["111", "222"])
 
+    def test_interval_runs_go_on_when_state_json_is_unreadable(self):
+        # A failed run must not end the polling loop, and its cause goes to
+        # the day's log file.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state_file = Path(tmp.name) / "state.json"
+        state_file.write_text('{"artists": {}, ', encoding="utf-8")
+        log_dir = Path(tmp.name) / "logs"
+        argv = ["main", "--interval", "60", "--state-file", str(state_file), "--log-dir", str(log_dir)]
+        env = {
+            "SPOTIFY_CLIENT_ID": "id",
+            "SPOTIFY_CLIENT_SECRET": "secret",
+            "SPOTIFY_REFRESH_TOKEN": "refresh",
+            "TELEGRAM_BOT_TOKEN": "bot",
+            "TELEGRAM_CHAT_ID": "1",
+        }
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) > 1:
+                raise KeyboardInterrupt
+
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch("sys.argv", argv),
+            mock.patch.object(main, "check_artists") as check,
+            mock.patch.object(main.time, "sleep", sleep),
+            mock.patch.object(main.logger, "propagate", False),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                main.main()
+
+        self.assertEqual(len(sleeps), 2)
+        check.assert_not_called()
+        [log_file] = log_dir.glob("*.log")
+        self.assertIn("Can't read", log_file.read_text(encoding="utf-8"))
+        self.assertEqual(state_file.read_text(encoding="utf-8"), '{"artists": {}, ')
+
     def _run_main_with_lock(self, lock, env: dict[str, str]) -> mock.Mock:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

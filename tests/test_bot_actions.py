@@ -171,6 +171,12 @@ class BotActionsTest(unittest.TestCase):
         self.assertIn("Last artist checked: never", text)
         self.assertIn("Followed artists: not fetched yet", text)
 
+    def test_status_reports_an_unreadable_state_file(self):
+        (self.root / "state.json").write_text('{"artists": {}, ', encoding="utf-8")
+        text = bot_actions.status_text("<#99>", now=1_800_000_000)
+        self.assertIn("state.json can't be read", text)
+        self.assertIn("Alert channel: <#99>", text)
+
 
 if __name__ == "__main__":
     unittest.main()
