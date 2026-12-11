@@ -28,6 +28,11 @@ MESSAGE_LIMIT = 2000
 # is reported as a failed send, which the next run retries.
 MAX_RETRY_AFTER = 10
 
+# A dropped connection ("Connection reset by peer", a timeout) is usually a
+# blip on Discord's side or the network's, so it's retried once after this
+# many seconds before the send counts as failed.
+CONNECTION_RETRY_DELAY = 3
+
 
 class DiscordError(Exception):
     """A failed Discord request. status is the HTTP status, or None if
@@ -70,6 +75,27 @@ def html_to_markdown(text: str) -> str:
     return "".join(out)
 
 
+def _describe_connection_error(err: requests.RequestException) -> str:
+    """A one-line reason for a network failure. requests nests the real cause
+    a few exceptions deep ("('Connection aborted.', ConnectionResetError(104,
+    'Connection reset by peer'))"); this digs out its innermost message."""
+    cause: BaseException = err
+    seen = set()
+    while id(cause) not in seen:
+        seen.add(id(cause))
+        # requests and urllib3 pass the underlying error as an argument
+        # rather than chaining it, so look there before __cause__.
+        inner = next((a for a in reversed(cause.args) if isinstance(a, BaseException)), None)
+        inner = inner or cause.__cause__ or cause.__context__
+        if inner is None:
+            break
+        cause = inner
+    reason = getattr(cause, "strerror", None) or str(cause) or type(cause).__name__
+    if isinstance(err, requests.Timeout):
+        return "timed out" if cause is err or "timed out" in reason else f"timed out ({reason})"
+    return f"connection failed ({reason})"
+
+
 class DiscordAPI:
     def __init__(self, bot_token: str):
         self._bot_token = bot_token
@@ -83,6 +109,11 @@ class DiscordAPI:
         for attempt in range(2):
             try:
                 response = self._session.request(method, API_BASE + path, timeout=15, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as err:
+                if attempt == 0:
+                    time.sleep(CONNECTION_RETRY_DELAY)
+                    continue
+                raise DiscordError(self._redact(_describe_connection_error(err))) from None
             except requests.RequestException as err:
                 # "from None" keeps the original exception out of the logged
                 # traceback, like TelegramNotifier.

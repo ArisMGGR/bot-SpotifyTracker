@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from spotify_tracker.bot_actions import CHECK_LOCKED_ENV, try_lock
 from spotify_tracker.config import REPO_DIR, Config, env_path, load_config
-from spotify_tracker.discord_api import DiscordNotifier
+from spotify_tracker.discord_api import DiscordError, DiscordNotifier
 from spotify_tracker.spotify_client import (
     MAX_APPEARS_ON_CALLS,
     RELEASE_GROUPS,
@@ -26,7 +26,7 @@ from spotify_tracker.spotify_client import (
     SpotifyUnavailableError,
 )
 from spotify_tracker.state import StateStore
-from spotify_tracker.telegram import TelegramNotifier
+from spotify_tracker.telegram import TelegramError, TelegramNotifier
 
 
 class TqdmLoggingHandler(logging.Handler):
@@ -471,11 +471,24 @@ def _check_artists(
                     + f"Released: {_escape(release.get('release_date') or 'unknown')}\n"
                     + _escape(release.get("external_urls", {}).get("spotify", ""))
                 )
+                # Don't mark a release known if its alert fails: leaving it
+                # out means the next run retries the alert rather than
+                # dropping it.
                 try:
                     notifier.send_message(message)
+                except (DiscordError, TelegramError) as err:
+                    # An expected failure (network, API error): the message
+                    # says it all, so no traceback.
+                    logger.error(
+                        "Failed to send %s alert for %s - %s: %s; will retry next run",
+                        type(notifier).__name__.removesuffix("Notifier"),
+                        display_name,
+                        release["name"],
+                        err,
+                    )
+                    continue
                 except Exception:
-                    # Don't mark this release known: leaving it out means the
-                    # next run retries the alert rather than dropping it.
+                    # Anything else is a bug worth the full traceback.
                     logger.exception(
                         "Failed to send %s alert for %s - %s; will retry next run",
                         type(notifier).__name__.removesuffix("Notifier"),

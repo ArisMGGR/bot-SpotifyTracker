@@ -11,7 +11,7 @@ import requests
 
 from spotify_tracker import main, spotify_client
 from spotify_tracker.config import REPO_DIR, Config
-from spotify_tracker.discord_api import DiscordNotifier
+from spotify_tracker.discord_api import DiscordError, DiscordNotifier
 from spotify_tracker.main import check_artists, released_recently
 from spotify_tracker.spotify_client import SpotifyClient, SpotifyUnavailableError
 from spotify_tracker.state import StateStore
@@ -153,6 +153,23 @@ class CheckArtistsTest(unittest.TestCase):
         check_artists(spotify, telegram, self.state)
         self.assertEqual(len(telegram.sent), 1)
         self.assertIn("r1", self.state.known_release_ids("a1"))
+
+    def test_expected_alert_failures_are_logged_without_a_traceback(self):
+        self._follow("a1", "Artist", known=set())
+        spotify = FakeSpotify({"a1": [_release("r1", "New Song", _days_ago(1))]})
+        notifier = FakeTelegram()
+        notifier.send_message = mock.Mock(side_effect=DiscordError("connection failed (reset)"))
+
+        with (
+            mock.patch.object(main.logger, "disabled", False),
+            self.assertLogs(main.logger, level="ERROR") as logs,
+        ):
+            check_artists(spotify, notifier, self.state)
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertIsNone(logs.records[0].exc_info)
+        self.assertIn("connection failed (reset)", logs.output[0])
+        self.assertNotIn("r1", self.state.known_release_ids("a1"))
 
     def test_first_check_is_a_silent_baseline(self):
         self._follow("a1", "Artist")

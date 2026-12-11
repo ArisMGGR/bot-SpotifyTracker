@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 import requests
+import urllib3
 
 from spotify_tracker import discord_api
 from spotify_tracker.discord_api import DiscordAPI, DiscordError, DiscordNotifier, html_to_markdown
@@ -94,11 +95,47 @@ class DiscordAPITest(unittest.TestCase):
         self.assertNotIn(TOKEN, str(ctx.exception))
 
     def test_connection_errors_have_no_status(self):
-        with self._patch_request(requests.ConnectionError("down")):
+        with (
+            self._patch_request(requests.ConnectionError("down"), requests.ConnectionError("down")),
+            mock.patch.object(discord_api.time, "sleep"),
+        ):
             with self.assertRaises(DiscordError) as ctx:
                 self.api.guild("42")
         self.assertIsNone(ctx.exception.status)
-        self.assertIn("ConnectionError", str(ctx.exception))
+        self.assertEqual(str(ctx.exception), "connection failed (down)")
+
+    def test_a_dropped_connection_is_retried_once(self):
+        with (
+            self._patch_request(requests.ConnectionError("reset"), _response(200, {})) as request,
+            mock.patch.object(discord_api.time, "sleep") as sleep,
+        ):
+            self.api.send_message("7", "hi")
+        sleep.assert_called_once_with(discord_api.CONNECTION_RETRY_DELAY)
+        self.assertEqual(request.call_count, 2)
+
+    def test_a_connection_reset_is_reported_in_one_short_line(self):
+        # The shape requests raises for "Connection reset by peer".
+        reset = requests.ConnectionError(
+            urllib3.exceptions.ProtocolError(
+                "Connection aborted.", ConnectionResetError(104, "Connection reset by peer")
+            )
+        )
+        with (
+            self._patch_request(reset, reset),
+            mock.patch.object(discord_api.time, "sleep"),
+        ):
+            with self.assertRaises(DiscordError) as ctx:
+                self.api.send_message("7", "hi")
+        self.assertEqual(str(ctx.exception), "connection failed (Connection reset by peer)")
+
+    def test_timeouts_are_reported_as_timeouts(self):
+        with (
+            self._patch_request(requests.Timeout(), requests.Timeout()),
+            mock.patch.object(discord_api.time, "sleep"),
+        ):
+            with self.assertRaises(DiscordError) as ctx:
+                self.api.send_message("7", "hi")
+        self.assertEqual(str(ctx.exception), "timed out")
 
 
 class DiscordNotifierTest(unittest.TestCase):
